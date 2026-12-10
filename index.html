@@ -35,6 +35,27 @@ footer.credit a{color:var(--acc)}
 .scope canvas{display:block;width:100%;aspect-ratio:8/3;image-rendering:pixelated}
 .scope .screen::after{content:"";position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(0,0,0,.35) 0 1px,transparent 1px 3px)}
 .scope .np{position:absolute;left:8px;bottom:6px;font:700 10px ui-monospace,Menlo,monospace;letter-spacing:.14em;color:#39ff14;text-shadow:0 0 6px #39ff14;text-transform:uppercase}
+/* ACOUSTIC SCOPE: dark LCD panel; look and drawing ported from EP-133 Studio (MIT, see the script section below) */
+:root{--te-screen:#050506;--te-screen-text:#ffffff;--te-ink:#231f20;--te-orange:#f15a22;--te-white:#ffffff;--te-lcd:#0b0c0d}
+.ascope{margin-top:10px;padding:8px;border:1px solid var(--te-ink);border-radius:2px;background:var(--te-screen);font-family:ui-monospace,"SF Mono",Menlo,monospace}
+.ascope .hd{display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid rgba(255,255,255,.15);padding-bottom:4px;margin-bottom:6px}
+.ascope .ttl{font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:rgba(255,255,255,.7);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ascope .modes{display:flex;align-items:center;gap:4px}
+.ascope .modes span{width:1px;height:10px;background:rgba(255,255,255,.15);margin:0 2px}
+.ascope .modes button{font:700 9px/1.2 ui-monospace,"SF Mono",Menlo,monospace;text-transform:uppercase;padding:2px 6px;border:0;border-radius:2px;background:transparent;color:rgba(255,255,255,.6);cursor:pointer}
+.ascope .modes button:hover{color:var(--te-screen-text)}
+.ascope .modes button.on{background:var(--te-orange);color:var(--te-white)}
+.ascope .modes button:disabled{opacity:.3;cursor:default}
+.ascope canvas{display:block;width:100%;border-radius:1px}
+.ascope .cw{height:96px}
+.ascope .pair{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
+.ascope .pair canvas{height:80px}
+.ascope[data-mode=wave] .cw{height:176px}
+.ascope[data-mode=wave] .pair{display:none}
+.ascope[data-mode=spec] .cw,.ascope[data-mode=gram] .cw{display:none}
+.ascope[data-mode=spec] .pair,.ascope[data-mode=gram] .pair{grid-template-columns:1fr;margin-top:0}
+.ascope[data-mode=spec] .pair canvas,.ascope[data-mode=gram] .pair canvas{height:176px}
+.ascope[data-mode=spec] #asGram,.ascope[data-mode=gram] #asSpec{display:none}
 video{width:100%;display:block;border:1px solid var(--line);border-radius:6px;background:#000}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:12px}
 .panel h2{font-size:13px;margin:0 0 8px;color:var(--mute);font-weight:600;letter-spacing:.04em}
@@ -128,6 +149,12 @@ textarea{width:100%;height:7em;font:12px/1.4 ui-monospace,Menlo,monospace;backgr
     <div class="scope" id="scope">
       <div class="bar"><span class="dot"></span><span>Scope</span><select id="trackSel" aria-label="選曲"></select><button id="pickFiles" class="ufile" title="音檔只在你的瀏覽器裡解碼，不會上傳">＋ 你的音效</button><input type="file" id="fileIn" multiple accept="audio/*,video/*,.json,.wav,.mp3,.m4a,.flac,.ogg,.aif,.aiff" hidden></div>
       <div class="screen"><canvas id="scopeCv" width="480" height="180"></canvas><div class="np" id="np"></div></div>
+    </div>
+    <div class="ascope" id="ascope" data-mode="all">
+      <div class="hd"><span class="ttl" id="asTitle">Acoustic scope · 48 kHz</span>
+        <div class="modes"><button data-src="master" class="on" title="主輸出，即時">mst</button><button data-src="cue" title="Insert 面板打開的那顆 cue：整顆音檔的靜態分析" disabled>cue</button><span></span><button data-mode="all" class="on">all</button><button data-mode="wave">wave</button><button data-mode="spec">spec</button><button data-mode="gram">gram</button></div></div>
+      <canvas class="cw" id="asWave"></canvas>
+      <div class="pair"><canvas id="asSpec"></canvas><canvas id="asGram"></canvas></div>
     </div>
   </div>
   <div>
@@ -549,7 +576,7 @@ function start() {
   ctx.resume().then(() => { if (ctx.state !== "running") status.textContent = "瀏覽器還沒放行聲音 —— 再按一次播放。"; });
   const when = ctx.currentTime + 0.06;
   live = build(ctx, v.currentTime, when);
-  live.out.connect(analyser); analyser.connect(ctx.destination); live.out.connect(splitL);
+  live.out.connect(analyser); analyser.connect(ctx.destination); live.out.connect(splitL); live.out.connect(AS.an);
 }
 let rebuildT = null;
 function changed() {
@@ -632,8 +659,163 @@ function meterLoop() {
     drawLevels(pk, rm);
     ["L", "R"].forEach((ch, c) => { $("pk" + ch).textContent = fmtDbfs(pk[c]); $("rm" + ch).textContent = fmtDbfs(rm[c]); const m = $("mx" + ch); m.textContent = fmtDbfs(LV.max[c]) + (LV.clip[c] ? " CLIP" : ""); m.className = LV.clip[c] ? "clip" : ""; });
   } else drawScope(null);
+  asDraw();
   requestAnimationFrame(meterLoop);
 }
+// ---------- ACOUSTIC SCOPE ----------
+// The panel look and the three draw routines (prepare / label / wave / log-frequency spectrum / spectrogram heat map)
+// are adapted from EP-133 Studio, apps/studio/src/components/sounds/design-draw.ts and SoundDesigner.tsx
+// (https://github.com/Loosand/EP133-studio, MIT License, Copyright (c) 2025 Benjamin Rowell,
+// Copyright (c) 2026 EP-133 Studio Contributors (Loosand)). Changes here: plain JS instead of TS/React; the data comes
+// from this page (a live AnalyserNode on the master output, or a cue's decoded AudioBuffer analysed in the browser)
+// instead of the studio's server-side sample analysis; the live wave is a rolling min/max envelope.
+// Two sources: MST = master output, live; CUE = the cue whose Insert panel is open, the whole sample analysed once.
+const AS = { mode: "all", src: "master", an: null, hist: [], histT: [], gram: null, gramCols: 0, top: -30, cueKey: null, cue: null,
+  RANGE: [40, 20000], BANDS: 56, HIST: 150 };
+const AS_C = { SCREEN: "#0b0c0d", SIGNAL: "#f15a22", FAINT: "rgba(235,232,222,0.09)", TEXT: "rgba(235,232,222,0.58)", HEAD: "#ebe8de" };
+function asPrepare(cv) {
+  const ratio = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) return null;
+  const W = Math.round(w * ratio), H = Math.round(h * ratio);
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  const g = cv.getContext("2d"); g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.fillStyle = AS_C.SCREEN; g.fillRect(0, 0, w, h);
+  return { g, w, h };
+}
+function asLabel(g, text, x, y, align) {
+  g.fillStyle = AS_C.TEXT; g.font = "10px ui-monospace, SF Mono, Menlo, monospace"; g.textAlign = align || "left"; g.fillText(text, x, y);
+}
+const asHz = hz => hz >= 1000 ? hz / 1000 + "k" : String(hz);
+// cols: [{lo, hi}] min/max per column, already in −1..1; seconds: span shown in the corner; playhead: 0..1 or null
+function asDrawWave(cv, cols, seconds, playhead) {
+  const s = asPrepare(cv); if (!s) return; const { g, w, h } = s;
+  g.fillStyle = AS_C.FAINT; g.fillRect(0, h / 2, w, 1);
+  if (cols && cols.length) {
+    const mid = h / 2, amp = h / 2 - 3; g.fillStyle = AS_C.SIGNAL;
+    for (let x = 0; x < w; x++) {
+      const c = cols[Math.min(cols.length - 1, Math.floor(x / w * cols.length))]; if (!c || c.hi < c.lo) continue;
+      const top = mid - c.hi * amp; g.fillRect(x, top, 1, Math.max(1, mid - c.lo * amp - top));
+    }
+  }
+  if (playhead != null && playhead >= 0 && playhead <= 1) { g.fillStyle = AS_C.HEAD; g.fillRect(playhead * w, 0, 1.5, h); }
+  asLabel(g, seconds.toFixed(3) + " s", w - 6, 12, "right");
+}
+const asFreqX = (hz, w) => Math.log(hz / AS.RANGE[0]) / Math.log(AS.RANGE[1] / AS.RANGE[0]) * w;
+// levels: dB per log band; top: the 0 of the 72 dB window
+function asDrawSpectrum(cv, levels, top) {
+  const s = asPrepare(cv); if (!s) return; const { g, w, h } = s;
+  for (const hz of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
+    const x = asFreqX(hz, w); g.fillStyle = AS_C.FAINT; g.fillRect(x, 0, 1, h); asLabel(g, asHz(hz), x + 2, h - 4);
+  }
+  if (levels && levels.length) {
+    const floor = top - 72, bw = w / levels.length; g.fillStyle = AS_C.SIGNAL;
+    levels.forEach((lv, i) => { const bh = Math.max(0, (lv - floor) / 72) * Math.max(4, h - 16); if (bh > 0) g.fillRect(i * bw + 1, h - 14 - bh, Math.max(1, bw - 2), bh); });
+  }
+  asLabel(g, "72 dB", w - 6, 12, "right");
+}
+const AS_HEAT = [[11, 11, 12], [36, 56, 74], [172, 48, 62], [241, 90, 34], [255, 224, 168]];
+function asHeat(t) {
+  const p = Math.min(0.999, Math.max(0, t)) * (AS_HEAT.length - 1), i = Math.floor(p), m = p - i, a = AS_HEAT[i], b = AS_HEAT[i + 1];
+  return `rgb(${Math.round(a[0] + (b[0] - a[0]) * m)},${Math.round(a[1] + (b[1] - a[1]) * m)},${Math.round(a[2] + (b[2] - a[2]) * m)})`;
+}
+// rows: [column][band] dB; top: the 0 of the 80 dB heat scale
+function asDrawGram(cv, rows, top, seconds) {
+  const s = asPrepare(cv); if (!s) return; const { g, w, h } = s;
+  if (rows && rows.length) {
+    const cw = w / rows.length, bh = h / rows[0].length;
+    rows.forEach((row, x) => row.forEach((lv, b) => { g.fillStyle = asHeat((lv - (top - 80)) / 80); g.fillRect(x * cw, h - (b + 1) * bh, cw + 0.5, bh + 0.5); }));
+  }
+  const [lo, hi] = AS.RANGE;
+  for (const hz of [100, 1000, 10000]) { const y = h - Math.log(hz / lo) / Math.log(hi / lo) * h; g.fillStyle = AS_C.FAINT; g.fillRect(0, y, w, 1); asLabel(g, asHz(hz), 4, Math.max(11, y - 3)); }
+  if (seconds != null) asLabel(g, seconds.toFixed(2) + " s", w - 6, h - 4, "right");
+}
+// log bands from a linear dB spectrum (bin k = k·sr/n); a band narrower than a bin takes the nearest bin
+function asBands(db, sr, n) {
+  const out = new Array(AS.BANDS), [lo, hi] = AS.RANGE, r = Math.pow(hi / lo, 1 / AS.BANDS);
+  for (let b = 0; b < AS.BANDS; b++) {
+    const f0 = lo * Math.pow(r, b), f1 = f0 * r; let k0 = Math.ceil(f0 * n / sr), k1 = Math.floor(f1 * n / sr);
+    if (k1 < k0) { k0 = k1 = Math.round(Math.sqrt(f0 * f1) * n / sr); }
+    let p = 0, c = 0; for (let k = k0; k <= k1 && k < db.length; k++) { p += Math.pow(10, db[k] / 10); c++; }
+    out[b] = c && p > 0 ? 10 * Math.log10(p / c) : -160;
+  }
+  return out;
+}
+// in-place radix-2 FFT, used only for the static CUE analysis
+function asFFT(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) { let bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; } }
+  for (let len = 2; len <= n; len <<= 1) {
+    const a = -2 * Math.PI / len, wr = Math.cos(a), wi = Math.sin(a);
+    for (let i = 0; i < n; i += len) { let cr = 1, ci = 0; for (let k = 0; k < len / 2; k++) {
+      const p = i + k, q = p + len / 2, tr = re[q] * cr - im[q] * ci, ti = re[q] * ci + im[q] * cr;
+      re[q] = re[p] - tr; im[q] = im[p] - ti; re[p] += tr; im[p] += ti; const nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr; } }
+  }
+}
+// whole-buffer analysis of one cue's sample: per-pixel-ish min/max, mean spectrum, 160-column spectrogram
+function asAnalyseBuffer(buf) {
+  const n = 2048, sr = buf.sampleRate, len = buf.length, ch = [];
+  for (let c = 0; c < buf.numberOfChannels; c++) ch.push(buf.getChannelData(c));
+  const mono = new Float32Array(len); ch.forEach(d => { for (let i = 0; i < len; i++) mono[i] += d[i] / ch.length; });
+  const WC = 600, wave = [];
+  for (let x = 0; x < WC; x++) { let lo = 1, hi = -1; const a = Math.floor(x / WC * len), b = Math.max(a + 1, Math.floor((x + 1) / WC * len)); for (let i = a; i < b && i < len; i++) { const v = mono[i]; if (v < lo) lo = v; if (v > hi) hi = v; } wave.push({ lo, hi }); }
+  const win = new Float32Array(n); for (let i = 0; i < n; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1));
+  const COLS = Math.min(160, Math.max(1, Math.ceil(len / 256))), rows = [], mean = new Float64Array(n / 2);
+  for (let c = 0; c < COLS; c++) {
+    const at = Math.floor(c / COLS * Math.max(1, len - n)), re = new Float32Array(n), im = new Float32Array(n);
+    for (let i = 0; i < n; i++) re[i] = (mono[at + i] || 0) * win[i];
+    asFFT(re, im);
+    const db = new Float32Array(n / 2);
+    for (let k = 0; k < n / 2; k++) { const p = (re[k] * re[k] + im[k] * im[k]) / (n * n / 4); mean[k] += p / COLS; db[k] = 10 * Math.log10(p + 1e-20); }
+    rows.push(asBands(db, sr, n));
+  }
+  const spec = asBands(Array.from(mean, p => 10 * Math.log10(p + 1e-20)), sr, n);
+  return { wave, spec, rows, specTop: Math.max(...spec), gramTop: Math.max(...rows.map(r => Math.max(...r))), seconds: len / sr, sr };
+}
+function asCueBuffer(id) {
+  const c = id && id !== "__bgm" && CUE_BY_ID[id]; if (!c) return null;
+  const name = c.hits ? (c.pool || [])[0] : c.src; return name && buffers[name] ? { c, name, buf: buffers[name] } : null;
+}
+function asTitle(sr) { $("asTitle").textContent = `Acoustic scope · ${+(sr / 1000).toFixed(3)} kHz` + (AS.src === "cue" && AS.cue ? " · " + AS.cueName : " · master"); }
+function asDraw() {
+  const cueSrc = asCueBuffer(fxId), cueBtn = document.querySelector('#ascope [data-src="cue"]');
+  if (cueBtn) cueBtn.disabled = !cueSrc;
+  if (AS.src === "cue" && !cueSrc) asSetSrc("master");
+  const wv = $("asWave"), sp = $("asSpec"), gr = $("asGram"), m = AS.mode;
+  if (AS.src === "cue") {
+    if (AS.cueKey !== cueSrc.name) { AS.cueKey = cueSrc.name; AS.cueName = cueSrc.name; AS.cue = asAnalyseBuffer(cueSrc.buf); }
+    const A = AS.cue, c = cueSrc.c, f = perCue[c.id] && perCue[c.id].fx;
+    let ph = null;                                         // where the live mix is inside this sample, when it is sounding
+    if (!v.paused && !c.hits && f) { const startMs = S.align ? f.start : Math.max(0, f.start - (c.start || 0)); const s = startMs / 1000 + v.currentTime - (c.at - S.preRoll) / FPS; if (s >= 0 && s <= A.seconds) ph = s / A.seconds; }
+    asTitle(A.sr);
+    if (m === "all" || m === "wave") asDrawWave(wv, A.wave, A.seconds, ph);
+    if (m === "all" || m === "spec") asDrawSpectrum(sp, A.spec, A.specTop);
+    if (m === "all" || m === "gram") asDrawGram(gr, A.rows, A.gramTop, A.seconds);
+    return;
+  }
+  const an = AS.an; asTitle(ctx ? ctx.sampleRate : SR);
+  if (!an) { if (m === "all" || m === "wave") asDrawWave(wv, null, 0, null); if (m === "all" || m === "spec") asDrawSpectrum(sp, null, 0); if (m === "all" || m === "gram") asDrawGram(gr, null, 0, null); return; }
+  const now = performance.now(), sr = ctx.sampleRate, td = new Float32Array(an.fftSize); an.getFloatTimeDomainData(td);
+  // rolling envelope: one min/max column per animation frame from the samples that arrived since the last one
+  const last = AS.histT.length ? AS.histT[AS.histT.length - 1] : now - 16.7, fresh = Math.max(1, Math.min(td.length, Math.round((now - last) / 1000 * sr)));
+  let lo = 1, hi = -1; for (let i = td.length - fresh; i < td.length; i++) { if (td[i] < lo) lo = td[i]; if (td[i] > hi) hi = td[i]; }
+  const run = !v.paused;                                  // paused: the envelope and the spectrogram hold still
+  if (run) { AS.hist.push({ lo, hi }); AS.histT.push(now); while (AS.hist.length > AS.HIST) { AS.hist.shift(); AS.histT.shift(); } }
+  const db = new Float32Array(an.frequencyBinCount); an.getFloatFrequencyData(db);
+  const lv = asBands(db, sr, an.fftSize); AS.last = lv;
+  const peak = Math.max(...lv); AS.top = Math.max(peak, AS.top - 0.25, -60);   // window top follows the loudest band, falls back slowly
+  AS.gram = AS.gram || []; if (run) AS.gram.push(lv); while (AS.gram.length > AS.HIST) AS.gram.shift();
+  const span = (AS.histT[AS.histT.length - 1] - AS.histT[0]) / 1000 || 0;
+  if (m === "all" || m === "wave") asDrawWave(wv, AS.hist, span, null);
+  if (m === "all" || m === "spec") asDrawSpectrum(sp, lv, AS.top);
+  if (m === "all" || m === "gram") asDrawGram(gr, AS.gram, AS.top, span);
+}
+function asSetSrc(src) { AS.src = src; document.querySelectorAll("#ascope [data-src]").forEach(b => b.classList.toggle("on", b.dataset.src === src)); }
+document.querySelectorAll("#ascope [data-mode]").forEach(b => b.onclick = () => {
+  AS.mode = b.dataset.mode; $("ascope").dataset.mode = AS.mode;
+  document.querySelectorAll("#ascope [data-mode]").forEach(x => x.classList.toggle("on", x === b));
+});
+document.querySelectorAll("#ascope [data-src]").forEach(b => b.onclick = () => { if (!b.disabled) asSetSrc(b.dataset.src); });
+window.__ascope = AS;
 $("lvl").onclick = () => { LV.max = [-Infinity, -Infinity]; LV.clip = [false, false]; };
 
 // ---------- UI ----------
@@ -915,6 +1097,9 @@ function ensureCtx() {
   // per-channel raw meters: splitter -> two analysers, pulled through a silent gain so every browser keeps them running
   splitL = ctx.createChannelSplitter(2); anLR = [ctx.createAnalyser(), ctx.createAnalyser()];
   { const z = ctx.createGain(); z.gain.value = 0; anLR.forEach((an, i) => { an.fftSize = 2048; splitL.connect(an, i); an.connect(z); }); z.connect(ctx.destination); }
+  // ACOUSTIC SCOPE: its own analyser (8192-point FFT, so the 40–100 Hz bands get real bins), kept running the same way
+  AS.an = ctx.createAnalyser(); AS.an.fftSize = 8192; AS.an.smoothingTimeConstant = 0.6;
+  { const z = ctx.createGain(); z.gain.value = 0; AS.an.connect(z); z.connect(ctx.destination); }
 }
 async function loadProject(P, cueList, getBuffer, videoUrl) {
   $("tp").disabled = true;

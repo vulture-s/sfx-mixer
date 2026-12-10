@@ -144,6 +144,10 @@ Lin; same pinned commit `4ac3d2ac2b151e1c23376f9ce7f3047a17050013`), rewriting t
 
 The page's track menu (under the play bar) switches between the demos.
 
+## Acknowledgements
+
+- The **ACOUSTIC SCOPE** panel (wave / log-frequency spectrum / spectrogram, the dark LCD look and its orange signal colour) is adapted from [EP-133 Studio](https://github.com/Loosand/EP133-studio) (MIT, © 2025 Benjamin Rowell, © 2026 EP-133 Studio Contributors (Loosand)). `MST` shows the master output live; `CUE` analyses the whole sample of the cue whose Insert panel is open.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
